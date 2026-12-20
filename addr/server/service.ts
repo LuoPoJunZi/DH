@@ -21,6 +21,7 @@ interface Dependencies {
   now?: () => number;
   random?: () => number;
   uuid?: () => string;
+  userAgent?: string;
   disableRateLimitForTests?: boolean;
   disableEdgeCacheForTests?: boolean;
 }
@@ -105,7 +106,8 @@ export function createAddressService(deps: Dependencies = {}) {
   const fetcher = deps.fetcher ?? fetch,
     now = deps.now ?? Date.now,
     random = deps.random ?? Math.random,
-    uuid = deps.uuid ?? (() => crypto.randomUUID());
+    uuid = deps.uuid ?? (() => crypto.randomUUID()),
+    userAgent = deps.userAgent ?? site.shortName + '/1.0 (' + site.url + ')';
   const memory = new Map<string, { pool: Pool; expires: number }>(),
     inflight = new Map<string, InflightLookup>(),
     buckets = new Map<string, { start: number; count: number }>();
@@ -182,7 +184,7 @@ export function createAddressService(deps: Dependencies = {}) {
         taxFree: options.taxFree,
         stateCode: scope.countryCode === 'US' ? scope.seed.regionCode : undefined,
         seed: { lat: scope.seed.latitude, lng: scope.seed.longitude, state: scope.seed.regionCode },
-        userAgent: site.shortName + ' (' + site.url + ')',
+        userAgent,
         fetcher,
         random,
         signal: controller.signal,

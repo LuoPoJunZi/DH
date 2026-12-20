@@ -56,6 +56,7 @@ export default function AddressGeneratorTool() {
   const requestRef = useRef<AbortController | null>(null);
   const requestId = useRef(0);
   const lastAutomaticSelection = useRef('');
+  const previousSourceIdRef = useRef<string | undefined>(undefined);
   const [records, setRecords] = useState<AddressRecord[]>([]);
   const [initialFavorites] = useState(() => loadFavorites());
   const [favorites, setFavorites] = useState<SavedAddress[]>(initialFavorites.entries);
@@ -130,6 +131,7 @@ export default function AddressGeneratorTool() {
     [],
   );
   const reset = () => {
+    previousSourceIdRef.current = undefined;
     setPage(1);
     setError('');
     setMessage('');
@@ -149,7 +151,7 @@ export default function AddressGeneratorTool() {
     requestRef.current?.abort();
     requestRef.current = controller;
     const id = ++requestId.current;
-    const timer = window.setTimeout(() => controller.abort(), 45000);
+    const timer = window.setTimeout(() => controller.abort(), 22000);
     setBusy(true);
     setTab('results');
     setPage(1);
@@ -166,11 +168,12 @@ export default function AddressGeneratorTool() {
           taxFree,
           count: 1,
           includeContact: true,
-          previousSourceId: records[0]?.sourcePlaceId,
+          previousSourceId: previousSourceIdRef.current,
         },
         controller.signal,
       );
       if (id !== requestId.current) return;
+      previousSourceIdRef.current = result.records[0]?.sourcePlaceId;
       setRecords(result.records);
       setMessage(result.warnings.join(' '));
     } catch (cause) {
@@ -190,7 +193,7 @@ export default function AddressGeneratorTool() {
         requestRef.current = null;
       }
     }
-  }, [catalog?.ready, countryCode, regionCode, cityId, kind, taxFree, records]);
+  }, [catalog?.ready, countryCode, regionCode, cityId, kind, taxFree]);
   const selectionKey = [countryCode, regionCode, cityId, kind, taxFree].join('|');
   useEffect(() => {
     if (!catalog?.ready || lastAutomaticSelection.current === selectionKey) return;

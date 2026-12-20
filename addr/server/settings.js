@@ -4,15 +4,16 @@ const USER_AGENT = 'AddressGenerator reference module';
 const PHOTON_REVERSE_URL = 'https://photon.komoot.io/reverse';
 
 const OVERPASS_ENDPOINTS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
 ];
 
 const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
 
-const MAX_ROUNDS = 6;
+const MAX_ROUNDS = 3;
 
-const TIME_BUDGET_MS = 25000;
+const TIME_BUDGET_MS = 12000;
 
 const ADDRESS_TYPES = ['residential', 'commercial', 'any'];
 

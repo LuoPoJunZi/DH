@@ -462,3 +462,96 @@ test('malformed Photon features without geometry are skipped without failing val
   assert.equal(result.data.records.length, 1);
   assert.equal(result.data.records[0].sourcePlaceId, 'way/201');
 });
+test('Overpass is_in areas supply country and state when Photon and Nominatim return 403', async () => {
+  let acceptHeader = '';
+  let nominatimCalls = 0;
+  const result = await request(
+    service({
+      fetcher: async (url, init) => {
+        const host = new URL(url).hostname;
+        if (host.includes('photon')) return new Response('Forbidden', { status: 403 });
+        if (host.includes('nominatim')) {
+          nominatimCalls++;
+          return new Response('Access denied', { status: 403 });
+        }
+        acceptHeader = init.headers.Accept;
+        return Response.json({
+          elements: [
+            {
+              type: 'area',
+              id: 3600148838,
+              tags: { admin_level: '2', 'ISO3166-1': 'US', name: 'United States' },
+            },
+            {
+              type: 'area',
+              id: 3600161950,
+              tags: { admin_level: '4', 'ISO3166-2': 'US-AL', name: 'Alabama' },
+            },
+            { type: 'area', id: 3600182000, tags: { admin_level: '8', name: 'Birmingham' } },
+            {
+              type: 'way',
+              id: 910,
+              center: { lat: 33.5186, lon: -86.8104 },
+              tags: {
+                building: 'house',
+                'addr:housenumber': '42',
+                'addr:street': 'Boundary Avenue',
+                'addr:postcode': '35203',
+              },
+            },
+            {
+              type: 'way',
+              id: 911,
+              center: { lat: 33.5188, lon: -86.8102 },
+              tags: {
+                building: 'house',
+                'addr:housenumber': '44',
+                'addr:street': 'Boundary Avenue',
+                'addr:postcode': '35203',
+              },
+            },
+          ],
+        });
+      },
+    }),
+  );
+  assert.equal(result.response.status, 200);
+  assert.equal(nominatimCalls, 0);
+  assert.ok(acceptHeader.includes('*/*'));
+  assert.equal(result.data.records[0].provider, 'overpass');
+  assert.equal(result.data.records[0].city, 'Birmingham');
+  assert.equal(result.data.records[0].region, 'Alabama');
+  assert.equal(result.data.records[0].regionCode, 'AL');
+});
+test('client falls back to direct browser lookup when server reports UPSTREAM_UNAVAILABLE', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push({
+        url,
+        redirect: init?.redirect,
+        hasUserAgent: new Headers(init?.headers).has('User-Agent'),
+      });
+      if (url.endsWith('/api/address/generate')) {
+        return Response.json(
+          {
+            error: '地图暂时未找到符合条件的地址，请重试或更换地区。',
+            code: 'UPSTREAM_UNAVAILABLE',
+          },
+          { status: 503 },
+        );
+      }
+      return Response.json({ features: features() });
+    };
+    const result = await generateAddresses(options, new AbortController().signal);
+    assert.equal(result.records.length, 1);
+    assert.equal(result.records[0].addressLine1, '101 Fixture Road');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].redirect, 'follow');
+    assert.equal(calls[1].hasUserAgent, false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

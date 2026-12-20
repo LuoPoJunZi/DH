@@ -14,7 +14,10 @@ import {
   JP_BARE_CHOME,
 } from './settings.js';
 import { classifyTags, osmUrl } from './candidates.js';
+const COOLDOWN_MS = 120_000;
 let nextReverse = 0;
+let photonCooldownUntil = 0;
+let nominatimCooldownUntil = 0;
 async function reserveReverseSlot(signal, deadline = Infinity) {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const at = Math.max(Date.now(), nextReverse);
@@ -37,6 +40,7 @@ async function reserveReverseSlot(signal, deadline = Infinity) {
     });
 }
 export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
+  const useDefaultFetch = fetcher === fetch;
   async function fetchJson(url, options = {}, timeoutMs = 5000) {
     if (parent?.aborted) throw new DOMException('Aborted', 'AbortError');
     const controller = new AbortController();
@@ -48,7 +52,11 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
       const response = await fetcher(url, {
         ...options,
         redirect: 'manual',
-        headers: { 'User-Agent': userAgent, Accept: 'application/json', ...options.headers },
+        headers: {
+          ...(userAgent ? { 'User-Agent': userAgent } : {}),
+          Accept: 'application/json, */*;q=0.8',
+          ...options.headers,
+        },
         signal: controller.signal,
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -76,7 +84,11 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
         bytes.set(part, offset);
         offset += part.byteLength;
       }
-      return JSON.parse(new TextDecoder().decode(bytes));
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        throw new Error('Invalid JSON response');
+      }
     } finally {
       clearTimeout(timer);
       parent?.removeEventListener('abort', abort);
@@ -114,7 +126,90 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
     };
   }
 
-  function fromOverpassElement(element) {
+  function extractOverpassAreaContext(elements) {
+    const areas = elements
+      .filter((el) => el && el.type === 'area' && el.tags)
+      .map((el) => ({ level: Number(el.tags.admin_level) || 99, tags: el.tags }))
+      .sort((a, b) => a.level - b.level);
+    if (!areas.length) return {};
+
+    let countryCode;
+    for (const area of areas) {
+      const iso = (area.tags['ISO3166-1'] || area.tags['ISO3166-1:alpha2'] || '').trim();
+      if (/^[A-Za-z]{2}$/.test(iso)) countryCode = iso.toUpperCase();
+    }
+    const byLevel = (level) => areas.find((a) => a.level === level)?.tags.name;
+    const l4Tags = areas.find((a) => a.level === 4)?.tags;
+
+    if (countryCode === 'HK') {
+      const hkHints = areas
+        .filter((a) => a.level >= 5 && a.tags.name)
+        .sort((a, b) => b.level - a.level)
+        .map((a) => a.tags.name);
+      return { countryCode, hkHints };
+    }
+    if (countryCode === 'CN') {
+      const state = byLevel(4);
+      const city = byLevel(5) || (/市$/.test(state || '') ? state : undefined);
+      const cityDistrict = [byLevel(6), byLevel(7), byLevel(8)].find(
+        (name) =>
+          name &&
+          (CN_DISTRICT_PATTERN.test(name) || (/市$/.test(name) && name !== city && name !== state)),
+      );
+      return { countryCode, state, city, cityDistrict };
+    }
+    if (countryCode === 'JP') {
+      return {
+        countryCode,
+        state: byLevel(4),
+        city: byLevel(7) || byLevel(6),
+        district: byLevel(8),
+        locality: byLevel(9) || byLevel(10),
+      };
+    }
+    if (countryCode === 'KR') {
+      const state = byLevel(4);
+      return {
+        countryCode,
+        state,
+        city: byLevel(5) || state,
+        cityDistrict: byLevel(6),
+        locality: byLevel(8),
+      };
+    }
+    if (countryCode === 'TW') {
+      return {
+        countryCode,
+        state: byLevel(4),
+        city: byLevel(6) || byLevel(4),
+        district: byLevel(7) || byLevel(8),
+      };
+    }
+    if (countryCode === 'SG') {
+      return {
+        countryCode,
+        state: byLevel(5) || byLevel(4),
+        city: byLevel(2) || 'Singapore',
+        district: byLevel(6),
+      };
+    }
+
+    const usIso2 =
+      countryCode === 'US' ? /^US-([A-Z]{2})$/.exec(l4Tags?.['ISO3166-2'] || '') : null;
+    const state = usIso2?.[1] || byLevel(4) || (countryCode !== 'US' ? byLevel(5) : undefined);
+    const l6 = byLevel(6);
+    const isCountyLike =
+      /\b(county|parish|kreis|landkreis|department|département|provincia)\b/i.test(l6 || '');
+    const city =
+      byLevel(8) ||
+      byLevel(7) ||
+      (!isCountyLike ? l6 : undefined) ||
+      (countryCode !== 'US' ? byLevel(5) || byLevel(4) : undefined);
+    const county = isCountyLike ? l6 : undefined;
+    return { countryCode, state, city, county };
+  }
+
+  function fromOverpassElement(element, areaContext = {}) {
     if (!element || typeof element !== 'object') return null;
     const t = element.tags || {};
     const lat = element.lat ?? element.center?.lat;
@@ -122,19 +217,27 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
     const categoryKey = ['shop', 'office', 'amenity', 'tourism', 'craft', 'building'].find(
       (k) => t[k],
     );
+    const rawNeighbourhood = t['addr:neighbourhood'];
+    const rawQuarter = t['addr:quarter'];
+    const combinedLocality =
+      rawQuarter && rawNeighbourhood && JP_BARE_CHOME.test(rawNeighbourhood)
+        ? `${rawQuarter}${rawNeighbourhood}`
+        : rawNeighbourhood || rawQuarter;
     return {
       parts: {
         houseNumber: t['addr:housenumber'],
         // 日本地址用"番"（addr:block_number）代替街道
         street: t['addr:street'] || t['addr:block_number'] || t['addr:place'],
-        locality: t['addr:neighbourhood'] || t['addr:quarter'],
-        district: t['addr:district'] || t['addr:suburb'],
-        city: t['addr:city'] || t['addr:town'] || t['addr:village'],
-        county: t['addr:county'],
-        state: t['addr:province'] || t['addr:state'],
+        locality: combinedLocality || areaContext.locality,
+        district: t['addr:district'] || t['addr:suburb'] || areaContext.district,
+        ...(areaContext.cityDistrict ? { cityDistrict: areaContext.cityDistrict } : {}),
+        city: t['addr:city'] || t['addr:town'] || t['addr:village'] || areaContext.city,
+        county: t['addr:county'] || areaContext.county,
+        state: t['addr:province'] || t['addr:state'] || areaContext.state,
         postcode: t['addr:postcode'],
+        ...(areaContext.hkHints?.length ? { hkHints: areaContext.hkHints } : {}),
       },
-      countryCode: t['addr:country'],
+      countryCode: t['addr:country'] || areaContext.countryCode,
       kind: classifyTags(t),
       category: categoryKey ? `${categoryKey}=${t[categoryKey]}` : 'address',
       placeName: t.name || '',
@@ -145,6 +248,9 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
   }
 
   async function searchPhoton(location, type, radiusKm, deadline) {
+    if (useDefaultFetch && Date.now() < photonCooldownUntil) {
+      throw new Error('Photon cooldown');
+    }
     const params = new URLSearchParams({
       lat: location.lat.toFixed(6),
       lon: location.lng.toFixed(6),
@@ -155,18 +261,27 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
       lang: 'default',
     });
     PHOTON_TAG_FILTERS[type].forEach((tag) => params.append('osm_tag', tag));
-    const data = await fetchJson(
-      `${PHOTON_REVERSE_URL}?${params}`,
-      {},
-      budgetedTimeout(deadline, 4500),
-    );
-    return (Array.isArray(data.features) ? data.features : [])
-      .map(fromPhotonFeature)
-      .filter(Boolean);
+    try {
+      const data = await fetchJson(
+        `${PHOTON_REVERSE_URL}?${params}`,
+        {},
+        budgetedTimeout(deadline, 2500),
+      );
+      return (Array.isArray(data.features) ? data.features : [])
+        .map(fromPhotonFeature)
+        .filter(Boolean);
+    } catch (error) {
+      if (!parent?.aborted && useDefaultFetch) {
+        photonCooldownUntil = Date.now() + COOLDOWN_MS;
+      }
+      throw error;
+    }
   }
 
   function buildOverpassQuery(location, type, radiusKm) {
-    const around = `(around:${Math.min(radiusKm * 1000, 1500)},${location.lat.toFixed(6)},${location.lng.toFixed(6)})`;
+    const lat = location.lat.toFixed(6);
+    const lng = location.lng.toFixed(6);
+    const around = `(around:${Math.min(Math.round(radiusKm * 1000), 800)},${lat},${lng})`;
     const hn = '["addr:housenumber"]';
     let body;
     if (type === 'residential') {
@@ -181,25 +296,29 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
     } else {
       body = `nwr${hn}${around};`;
     }
-    return `[out:json][timeout:10];(${body});out center tags 50;`;
+    const admin = `is_in(${lat},${lng})->.a;area.a["boundary"="administrative"]["admin_level"~"^(2|3|4|5|6|7|8)$"];out tags;`;
+    return `[out:json][timeout:6];${admin}(${body});out center tags 40;`;
   }
 
   async function searchOverpass(location, type, radiusKm, deadline, errors) {
     const query = buildOverpassQuery(location, type, radiusKm);
     for (const endpoint of OVERPASS_ENDPOINTS) {
-      if (budgetedTimeout(deadline, 3500) < 2000) break;
+      if (budgetedTimeout(deadline, 4000) < 1500) break;
       try {
         const data = await fetchJson(
           endpoint,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
             body: 'data=' + encodeURIComponent(query),
           },
-          budgetedTimeout(deadline, 3500),
+          budgetedTimeout(deadline, 4000),
         );
-        return (Array.isArray(data.elements) ? data.elements : [])
-          .map(fromOverpassElement)
+        const elements = Array.isArray(data.elements) ? data.elements : [];
+        const areaContext = extractOverpassAreaContext(elements);
+        return elements
+          .filter((el) => el && el.type !== 'area')
+          .map((el) => fromOverpassElement(el, areaContext))
           .filter(Boolean);
       } catch (error) {
         if (parent?.aborted) throw error;
@@ -225,6 +344,7 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
   }
 
   async function fillFromNominatim(candidate, country, deadline, errors) {
+    if (useDefaultFetch && Date.now() < nominatimCooldownUntil) return false;
     // accept-language 传一个不匹配任何语言的值，Nominatim 会回退到当地名称（与 Photon 的 lang=default 一致）
     const url = `${NOMINATIM_REVERSE_URL}?format=json&lat=${candidate.lat}&lon=${candidate.lng}&zoom=18&addressdetails=1&accept-language=default`;
     try {
@@ -253,9 +373,12 @@ export function createSources(fetcher = fetch, parent, userAgent = USER_AGENT) {
         p.hkHints = [a.city_district, a.region, a.suburb, a.town].filter(Boolean);
       }
       candidate.countryCode = candidate.countryCode || a.country_code;
+      return true;
     } catch (error) {
       if (parent?.aborted) throw error;
+      if (useDefaultFetch) nominatimCooldownUntil = Date.now() + COOLDOWN_MS;
       errors.push(`nominatim: ${error.message}`);
+      return false;
     }
   }
   return { searchPhoton, searchOverpass, fillFromNominatim, budgetedTimeout };

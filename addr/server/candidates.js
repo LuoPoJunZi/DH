@@ -37,7 +37,12 @@ function hasAdminInfo(parts) {
 }
 
 function needsNominatim(country, parts) {
-  if (!hasAdminInfo(parts) || !parts.postcode || ADMIN_ENRICH_COUNTRIES.includes(country))
+  if (
+    !hasAdminInfo(parts) ||
+    (country !== 'HK' && !parts.postcode) ||
+    (!parts.cityDistrict && ADMIN_ENRICH_COUNTRIES.includes(country)) ||
+    (country === 'HK' && !parts.district && !parts.hkHints?.length)
+  )
     return true;
   return country === 'JP' && (!parts.locality || JP_BARE_CHOME.test(parts.locality));
 }

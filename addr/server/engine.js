@@ -34,6 +34,7 @@ async function findRealAddress(country, type, options = {}) {
   const errors = [];
   const deadline = Date.now() + TIME_BUDGET_MS;
   let photonFailures = 0;
+  let nominatimAvailable = true;
 
   for (
     let round = 1;
@@ -41,12 +42,12 @@ async function findRealAddress(country, type, options = {}) {
     round++
   ) {
     const location = getRandomLocation(country, { ...options, random });
-    const radiusKm = round <= 2 ? 1.5 : 3;
+    const radiusKm = round === 1 ? 0.8 : 1.5;
     let candidates = null;
     let source = '';
 
-    // Photon 连续失败两次后，本次请求不再尝试它
-    if (photonFailures < 2) {
+    // Photon 失败后本次请求直接切换 Overpass，避免重复等待不可达节点
+    if (photonFailures < 1) {
       try {
         candidates = await searchPhoton(location, type, radiusKm, deadline);
         source = 'photon';
@@ -61,8 +62,10 @@ async function findRealAddress(country, type, options = {}) {
         candidates = await searchOverpass(location, type, radiusKm, deadline, errors);
         source = 'overpass';
       } catch (error) {
+        if (options.signal?.aborted) throw error;
         errors.push(error.message);
-        continue;
+        // Photon 与全部 Overpass 节点均网络失败时立即终止，避免多轮空等超时
+        break;
       }
     }
 
@@ -74,8 +77,12 @@ async function findRealAddress(country, type, options = {}) {
     );
     for (const candidate of shuffle(selectPool(usable, type), random).slice(0, 3)) {
       if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (!candidate.countryCode || needsNominatim(country, candidate.parts)) {
-        await fillFromNominatim(candidate, country, deadline, errors);
+      if (
+        nominatimAvailable &&
+        (!candidate.countryCode || needsNominatim(country, candidate.parts))
+      ) {
+        const enriched = await fillFromNominatim(candidate, country, deadline, errors);
+        if (!enriched) nominatimAvailable = false;
       }
       if (
         hasAdminInfo(candidate.parts) &&
