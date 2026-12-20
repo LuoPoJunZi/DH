@@ -381,12 +381,14 @@
   }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .web-navigation-links {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .web-navigation-sidebar button {
     grid-template-columns: 19px auto;
+    gap: 6px;
+    padding: var(--space-2) 10px;
   }
   .web-navigation-sidebar button small {
     display: none;

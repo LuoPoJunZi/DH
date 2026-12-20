@@ -2,7 +2,6 @@
   display: flex;
   min-height: 100vh;
   flex-direction: column;
-  padding-bottom: calc(var(--footer-height) + var(--space-6) + env(safe-area-inset-bottom));
   isolation: isolate;
 }
 
@@ -42,6 +41,7 @@
 
 .app-shell > main {
   flex: 1;
+  padding-bottom: var(--space-8);
 }
 
 .site-header {
@@ -179,11 +179,7 @@
 }
 
 .site-footer {
-  position: fixed;
-  z-index: 50;
-  right: 0;
-  bottom: 0;
-  left: 0;
+  margin-top: auto;
   padding-bottom: env(safe-area-inset-bottom);
   color: var(--ink-muted);
   background: var(--glass-surface);
@@ -388,12 +384,7 @@
 }
 
 @media (max-width: 920px) {
-  .app-shell {
-    padding-bottom: 0;
-  }
-
-  .site-header,
-  .site-footer {
+  .site-header {
     position: static;
   }
 

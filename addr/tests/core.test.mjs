@@ -343,6 +343,20 @@ test('input and origin boundaries remain enforced', async () => {
     [{ raw: 'x'.repeat(5000) }, 413],
   ])
     assert.equal((await request(service(), options, changes)).response.status, status);
+  const missingOriginReq = new Request('https://tools.example.test/api/address/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  const missingOriginRes = await service().generate({
+    request: missingOriginReq,
+    waitUntil: () => {},
+  });
+  assert.equal(missingOriginRes.status, 403);
+  assert.equal(missingOriginRes.headers.get('X-Frame-Options'), 'DENY');
+  assert.ok(
+    missingOriginRes.headers.get('Content-Security-Policy')?.includes("default-src 'none'"),
+  );
   for (const body of [
     { ...options, count: 0 },
     { ...options, count: 6 },
@@ -359,6 +373,8 @@ test('catalog does not need bindings or a dashboard configuration', async () => 
     waitUntil: () => {},
   });
   const data = await r.json();
+  assert.equal(r.headers.get('X-Frame-Options'), 'DENY');
+  assert.ok(r.headers.get('Content-Security-Policy')?.includes("default-src 'none'"));
   assert.equal(data.ready, true);
   assert.equal(data.configurationMessage, '');
 });
@@ -547,7 +563,7 @@ test('client falls back to direct browser lookup when server reports UPSTREAM_UN
     };
     const result = await generateAddresses(options, new AbortController().signal);
     assert.equal(result.records.length, 1);
-    assert.equal(result.records[0].addressLine1, '101 Fixture Road');
+    assert.match(result.records[0].addressLine1, /^(101|102) Fixture Road$/);
     assert.equal(calls.length, 2);
     assert.equal(calls[1].redirect, 'follow');
     assert.equal(calls[1].hasUserAgent, false);

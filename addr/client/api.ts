@@ -14,6 +14,7 @@ let browserFallbackService: ReturnType<typeof createAddressService> | null = nul
 function getBrowserFallbackService() {
   browserFallbackService ??= createAddressService({
     userAgent: '',
+    allowMissingOrigin: true,
     disableRateLimitForTests: true,
     disableEdgeCacheForTests: true,
     fetcher: (input, init) => {

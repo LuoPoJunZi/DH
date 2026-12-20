@@ -98,12 +98,29 @@ function cleanText(value, fallback) {
   return cleaned && cleaned !== '查看网站详情' ? cleaned : fallback;
 }
 
+const MAX_URL_LENGTH = 300;
+const IPV4_HOSTNAME = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
 function getHttpsUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
 
   try {
-    const url = new URL(value.trim());
-    return url.protocol === 'https:' ? url.href : null;
+    const url = new URL(trimmed);
+    const host = url.hostname.toLowerCase();
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      IPV4_HOSTNAME.test(host) ||
+      host.includes(':')
+    ) {
+      return null;
+    }
+    return url.href;
   } catch {
     return null;
   }
@@ -149,7 +166,7 @@ async function fetchSubcategory([id, name, sourceId]) {
     };
   });
 
-  return { id, name, sourceId, links };
+  return { id, name, links };
 }
 
 async function syncNavigation() {

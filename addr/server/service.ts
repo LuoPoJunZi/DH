@@ -22,6 +22,7 @@ interface Dependencies {
   random?: () => number;
   uuid?: () => string;
   userAgent?: string;
+  allowMissingOrigin?: boolean;
   disableRateLimitForTests?: boolean;
   disableEdgeCacheForTests?: boolean;
 }
@@ -132,7 +133,7 @@ export function createAddressService(deps: Dependencies = {}) {
     for (const [id, b] of buckets) if (at - b.start > 60000) buckets.delete(id);
     const id = req.headers.get('CF-Connecting-IP') ?? 'local',
       b = buckets.get(id) ?? { start: at, count: 0 };
-    if (b.count >= 30) throw new ApiError(429, '操作过于频繁，请稍后重试。', 'RATE_LIMIT');
+    if (b.count >= 20) throw new ApiError(429, '操作过于频繁，请稍后重试。', 'RATE_LIMIT');
     // Bound memory by evicting the oldest client instead of rejecting everyone.
     if (!buckets.has(id) && buckets.size >= 2000) buckets.delete(buckets.keys().next().value!);
     b.count++;
@@ -256,10 +257,13 @@ export function createAddressService(deps: Dependencies = {}) {
         const req = context.request;
         if (req.method !== 'POST')
           return json({ error: 'Method not allowed' }, 405, { Allow: 'POST' });
+        const expectedOrigin = new URL(req.url).origin;
         const origin = req.headers.get('origin');
+        const secFetchSite = req.headers.get('sec-fetch-site');
         if (
-          (origin && origin !== new URL(req.url).origin) ||
-          req.headers.get('sec-fetch-site') === 'cross-site'
+          (origin !== null && origin !== expectedOrigin) ||
+          (secFetchSite !== null && secFetchSite !== 'same-origin') ||
+          (!deps.allowMissingOrigin && origin === null && secFetchSite !== 'same-origin')
         )
           throw new ApiError(403, '不允许跨站请求。', 'ORIGIN_DENIED');
         if (!req.headers.get('content-type')?.startsWith('application/json'))

@@ -41,7 +41,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['addr/**/*.js'],
+    files: ['addr/**/*.js', 'public/**/*.js'],
     extends: [tseslint.configs.disableTypeChecked],
     languageOptions: { globals: globals.browser },
   },
